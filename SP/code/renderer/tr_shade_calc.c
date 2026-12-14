@@ -57,14 +57,28 @@ static float R_FuncValue( genFunc_t func, int i ) {
 	}
 }
 
+// The shader time's sums are double (tess.shaderTime), and on the SH4 a double
+// puts the FPU in double precision (FPSCR.PR), which GCC only turns back when
+// a float instruction of its own needs it: not before R_SinCosU16's fsca, inline
+// asm it can't see into, so fsca ran in double precision (undefined; testcast:
+// "FSCA : Double precision mode"). So the double sums are in functions of
+// their own, not inlined: the ABI has single precision at a call and a return.
+// DC_DOUBLE_SUM marks them
+#define DC_DOUBLE_SUM __attribute__( ( noinline ) )
+
 // a wave's phase plus the shader time's, in cycles, less the whole ones: so a
 // vertex's (float) can be added to it, no double per vertex
-static float R_WavePhase( const waveForm_t *wf ) {
+static DC_DOUBLE_SUM float R_WavePhase( const waveForm_t *wf ) {
 	double t = wf->phase + tess.shaderTime * wf->frequency;
 	return (float)( t - floor( t ) );
 }
 
-#define	WAVEVALUE( table, base, amplitude, phase, freq )  ( ( base ) + R_FuncValue( table, ( int ) ( ( ( phase ) + tess.shaderTime * ( freq ) ) * FUNCTABLE_SIZE ) ) * ( amplitude ) )
+// WAVEVALUE's step of the cycle
+static DC_DOUBLE_SUM int R_WaveIndex( float phase, float freq ) {
+	return ( int ) ( ( phase + tess.shaderTime * freq ) * FUNCTABLE_SIZE );
+}
+
+#define	WAVEVALUE( table, base, amplitude, phase, freq )  ( ( base ) + R_FuncValue( table, R_WaveIndex( phase, freq ) ) * ( amplitude ) )
 
 // the waveform, checked (R_FuncValue works it out; there were tables)
 static genFunc_t TableForFunc( genFunc_t func ) {
@@ -279,14 +293,19 @@ RB_CalcBulgeVertexes
 
 ========================
 */
+// the bulge's time, in radians, less the whole turns: a float added to per
+// vertex (DC_DOUBLE_SUM)
+static DC_DOUBLE_SUM float R_BulgeNow( const deformStage_t *ds ) {
+	double t = backEnd.refdef.time * 0.001 * ds->bulgeSpeed;
+	return (float)( t - floor( t / ( M_PI * 2 ) ) * ( M_PI * 2 ) );
+}
+
 void RB_CalcBulgeVertexes( deformStage_t *ds ) {
 	int i;
 	const float *st = ( const float * ) tess.texCoords[0];
 	float       *xyz = ( float * ) tess.xyz;
 	float       *normal = ( float * ) tess.normal;
-	double t = backEnd.refdef.time * 0.001 * ds->bulgeSpeed;
-	// in radians, less the whole turns: a float added to per vertex
-	float now = (float)( t - floor( t / ( M_PI * 2 ) ) * ( M_PI * 2 ) );
+	float now = R_BulgeNow( ds );
 
 	for ( i = 0; i < tess.numVertexes; i++, xyz += 4, st += 4, normal += 4 ) {
 		int off;
@@ -1106,15 +1125,20 @@ void RB_CalcTransformTexCoords( const texModInfo_t *tmi, float *st  ) {
 /*
 ** RB_CalcRotateTexCoords
 */
-void RB_CalcRotateTexCoords( float degsPerSecond, float *st ) {
+// the rotation's step of the cycle (DC_DOUBLE_SUM)
+static DC_DOUBLE_SUM int R_RotateIndex( float degsPerSecond ) {
 	double timeScale = tess.shaderTime;
-	double degs;
+	double degs = -degsPerSecond * timeScale;
+
+	return degs * ( FUNCTABLE_SIZE / 360.0f );
+}
+
+void RB_CalcRotateTexCoords( float degsPerSecond, float *st ) {
 	int index;
 	float sinValue, cosValue;
 	texModInfo_t tmi;
 
-	degs = -degsPerSecond * timeScale;
-	index = degs * ( FUNCTABLE_SIZE / 360.0f );
+	index = R_RotateIndex( degsPerSecond );
 
 	sinValue = R_SinIndex( index & FUNCTABLE_MASK );
 	cosValue = R_SinIndex( ( index + FUNCTABLE_SIZE / 4 ) & FUNCTABLE_MASK );
