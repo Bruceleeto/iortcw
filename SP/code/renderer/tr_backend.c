@@ -1065,7 +1065,9 @@ DC_HOT( "10e" ) void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSu
 #endif
 
 		// add the triangles for this surface
-		surfSection = entityNum == REFENTITYNUM_WORLD ? PROF_WORLD : PROF_MODELS;
+		surfSection = entityNum == REFENTITYNUM_WORLD ? PROF_WORLD
+			: *drawSurf->surface == SF_MDC ? PROF_MDC
+			: *drawSurf->surface == SF_MD3 ? PROF_MD3 : PROF_MODELS;
 		PROF_BEGIN( surfSection );
 		rb_surfaceTable[ *drawSurf->surface ]( drawSurf->surface );
 		PROF_END( surfSection );

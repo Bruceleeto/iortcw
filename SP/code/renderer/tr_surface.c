@@ -800,6 +800,7 @@ static DC_HOT( "60" ) void RB_SurfaceMesh( md3Surface_t *surface ) {
 	texCoords = ( float * )( (byte *)surface + surface->ofsSt );
 
 	numVerts = surface->numVerts;
+	PROF_COUNT( STAT_MD3VERTS, numVerts );
 	for ( j = 0; j < numVerts; j++ ) {
 		tess.texCoords[Doug + j][0][0] = texCoords[j * 2 + 0];
 		tess.texCoords[Doug + j][0][1] = texCoords[j * 2 + 1];

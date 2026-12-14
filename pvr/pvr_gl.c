@@ -124,12 +124,6 @@ typedef struct {
 int pvrgl_hwCull = 1;
 int pvrgl_opDirect = 1;
 
-/* the draw's shader, from the renderer (RB_EndSurface), for the dump */
-const char *pvrgl_drawName;
-/* every DUMP_EVERY frames, each DrawPrimitivesPVR of the frame printed */
-#define DUMP_EVERY	300
-static int dumpFrames, dumpOn;
-
 static struct {
 	int			inited;
 
@@ -2249,11 +2243,6 @@ static DC_HOT( "30" ) void DrawPrimitivesPVR( GLenum mode, int count, indexFunc_
 		return;
 	}
 	l = gl.drawTo;
-	if ( dumpOn ) {
-		printf( "DRAW %-40s %s mode %x idx %d verts %d ds %g%s\n", pvrgl_drawName ? pvrgl_drawName : "?",
-				list == PVR_LIST_OP_POLY ? "op" : list == PVR_LIST_PT_POLY ? "pt" : "tr", mode, count,
-				hi - lo + 1, DepthScale(), locked ? " locked" : "" );
-	}
 
 	SetTransform();
 #ifdef USE_SH4ZAM
@@ -3273,13 +3262,6 @@ void pvrgl_EndFrame( void ) {
 
 	ResetLists();
 	BeginScene();
-	if ( dumpOn ) {
-		printf( "DRAW frame %d end\n", dumpFrames );
-	}
-	dumpOn = !( ++dumpFrames % DUMP_EVERY );
-	if ( dumpOn ) {
-		printf( "DRAW frame %d: each DrawPrimitivesPVR (shader, list, GL mode, indexes, vertexes, depth scale)\n", dumpFrames );
-	}
 }
 
 int pvrgl_Init( void ) {

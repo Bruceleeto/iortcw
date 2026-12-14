@@ -41,12 +41,13 @@ static const char *const sectionNames[PROF_NUM] = {
 	"cg_snaps", "cg_predict", "cg_ents", "cg_players", "cg_tags", "cg_static", "cg_marks", "cg_particles",
 	"cg_localents", "cg_weapon", "cg_trails", "cg_2d", "ui",
 	"scene", "sc_leaves", "sc_nodes", "sc_ents", "sc_sort", "draw", "world", "models",
+	"md_bones", "md_tris", "md_skin", "mdc", "md3",
 	"shade", "deform", "colors", "lighting", "texcoords", "dlights", "fog",
 	"sky", "flares", "pvr", "pvr_setup", "pvr_xform", "pvr_world", "pvr_tris", "submit", "gpu", "sound", "idle"
 };
 
 static const char *const statNames[STAT_NUM] = {
-	"draws", "verts", "tris", "culled", "clipped", "emitted", "framehits", "framemisses", "bonecalls", "bonemisses", "tr"
+	"draws", "verts", "tris", "culled", "clipped", "emitted", "framehits", "framemisses", "bonecalls", "bonemisses", "tr", "mdsverts", "mdcverts", "md3verts"
 };
 
 int profStats[STAT_NUM];

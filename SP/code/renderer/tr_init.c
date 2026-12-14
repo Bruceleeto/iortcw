@@ -1188,7 +1188,7 @@ void R_Register( void ) {
 	r_pvrCull = ri.Cvar_Get( "r_pvrCull", "1", CVAR_ARCHIVE );
 	r_opDirect = ri.Cvar_Get( "r_opDirect", "1", 0 );
 	r_tessStrips = ri.Cvar_Get( "r_tessStrips", "1", 0 );
-	r_dlightFast = ri.Cvar_Get( "r_dlightFast", "1", 0 );
+	r_dlightFast = ri.Cvar_Get( "r_dlightFast", "0", 0 );
 #else
 	r_vertexLight = ri.Cvar_Get( "r_vertexLight", "0", CVAR_ARCHIVE | CVAR_LATCH );
 #endif
@@ -1214,7 +1214,7 @@ void R_Register( void ) {
 	// archived variables that can change at any time
 	//
 	r_lodCurveError = ri.Cvar_Get( "r_lodCurveError", "250", CVAR_ARCHIVE );
-	r_lodbias = ri.Cvar_Get( "r_lodbias", "0", CVAR_ARCHIVE );
+	r_lodbias = ri.Cvar_Get( "r_lodbias", "1", CVAR_ARCHIVE );
 	r_flares = ri.Cvar_Get( "r_flares", "1", CVAR_ARCHIVE );
 	r_znear = ri.Cvar_Get( "r_znear", "4", CVAR_CHEAT );
 	ri.Cvar_CheckRange( r_znear, 0.001f, 200, qfalse );

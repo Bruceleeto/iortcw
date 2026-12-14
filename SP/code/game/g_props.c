@@ -1142,6 +1142,14 @@ void Props_Chair_Think( gentity_t *self ) {
 		return;
 	}
 
+	// at rest on the world: asleep, no ground trace or relink every frame.
+	// A push (Prop_Touch, TR_LINEAR), being picked up (active) or its pain
+	// and death all take it out of this
+	if ( self->s.pos.trType == TR_STATIONARY && self->s.groundEntityNum == ENTITYNUM_WORLD ) {
+		self->nextthink = level.time + 50;
+		return;
+	}
+
 	trap_UnlinkEntity( self );
 
 	BG_EvaluateTrajectory( &self->s.pos, level.time, self->s.pos.trBase );

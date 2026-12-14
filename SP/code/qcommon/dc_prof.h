@@ -39,7 +39,12 @@ typedef enum {
 	PROF_DRAW,          // its back end: the render commands, to the PVR's lists;
 						// what the ones below don't have (2D, sorting, state)
 	PROF_WORLD,         //   the world's surfaces into tess (rb_surfaceTable)
-	PROF_MODELS,        //   entities' surfaces into tess (md3/mdc lerp, sprites, polys, MDS bones and skinning)
+	PROF_MODELS,        //   entities' surfaces into tess: what the ones below don't have (sprites, polys, beams)
+	PROF_MD_BONES,      //     MDS: R_CalcBones from RB_SurfaceAnim (frames decoded, bones lerped)
+	PROF_MD_TRIS,       //     MDS: its triangles into tess (strips, or LOD's collapse)
+	PROF_MD_SKIN,       //     MDS: the vertexes skinned, normals, lit (R_SkinMDS / the C loop)
+	PROF_MDC,           //     RB_SurfaceCMesh: heads, guns, hands
+	PROF_MD3,           //     RB_SurfaceMesh
 	PROF_SHADE,         //   a shader's stages: what the ones below don't have (state, binds, draws' setup)
 	PROF_DEFORM,        //     deformVertexes (RB_DeformTessGeometry)
 	PROF_COLORS,        //     rgbGen / alphaGen (ComputeColors)
@@ -74,6 +79,9 @@ typedef enum {
 	STAT_BONECALLS,     // R_CalcBones
 	STAT_BONEMISSES,    // of them, an entity not in the bone cache
 	STAT_TR,            // translucent list entries (vertexes + headers)
+	STAT_MDSVERTS,      // MDS vertexes skinned
+	STAT_MDCVERTS,      // MDC vertexes lerped
+	STAT_MD3VERTS,      // MD3 vertexes lerped
 	STAT_NUM
 } profStat_t;
 
