@@ -109,6 +109,8 @@ cvar_t  *r_pvrCull;
 cvar_t  *r_opDirect;
 cvar_t  *r_tessStrips;
 cvar_t  *r_dlightFast;
+cvar_t  *r_skinAsm;
+cvar_t  *r_mdcAsm;
 cvar_t  *r_dlightMax;
 cvar_t  *r_dlightMinSize;
 #endif
@@ -1189,6 +1191,8 @@ void R_Register( void ) {
 	r_opDirect = ri.Cvar_Get( "r_opDirect", "1", 0 );
 	r_tessStrips = ri.Cvar_Get( "r_tessStrips", "1", 0 );
 	r_dlightFast = ri.Cvar_Get( "r_dlightFast", "0", 0 );
+	r_skinAsm = ri.Cvar_Get( "r_skinAsm", "1", 0 );
+	r_mdcAsm = ri.Cvar_Get( "r_mdcAsm", "1", 0 );
 #else
 	r_vertexLight = ri.Cvar_Get( "r_vertexLight", "0", CVAR_ARCHIVE | CVAR_LATCH );
 #endif

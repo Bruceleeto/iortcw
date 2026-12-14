@@ -55,6 +55,63 @@ static int baseIndex, baseVertex, oldIndexes;
 static int numVerts;
 static mdscVertex_t    *v;
 static mdsBoneFrame_t bones[MDS_MAX_BONES], *rawBones, *oldBones;
+
+#ifdef _arch_dreamcast
+// RB_SurfaceAnim's skinning in SH4 (pvr/mds_skin_sh4.S, which has the
+// layout); r_skinAsm 0 for the C
+typedef struct {
+	const void		*verts;
+	int				count;
+	const float		*skin;
+	float			*xyz, *normal, *st;
+	byte			*color;
+	float			nScale;
+	float			lightDir[4];
+	vec3_t			ambient05, directedLight;
+	float			tcScale;
+} mdsSkinJob_t;
+
+void R_SkinMDS_SH4( const mdsSkinJob_t *job );
+
+// the surface's bones as the asm reads them: 64 bytes each, the rows
+// scaled for the packed offsets and weights
+static float mdsSkin[MDS_MAX_BONES * 16] QALIGN( 32 );
+
+static void R_SkinMDS( const mdscVertex_t *v, int count, const int *boneRefs, int numBoneRefs, int baseVertex,
+					   const diffuseLight_t *dl ) {
+	const float ms = 1.0f / ( MDSC_OFS_SCALE * MDSC_WEIGHT_SCALE ), ts = 1.0f / MDSC_WEIGHT_SCALE;
+	mdsSkinJob_t job;
+	int i, k;
+
+	for ( i = 0; i < numBoneRefs; i++ ) {
+		const mdsBoneFrame_t *b = &bones[boneRefs[i]];
+		float *o = mdsSkin + boneRefs[i] * 16;
+
+		for ( k = 0; k < 3; k++, o += 4 ) {
+			o[0] = b->matrix[k][0] * ms;
+			o[1] = b->matrix[k][1] * ms;
+			o[2] = b->matrix[k][2] * ms;
+			o[3] = b->translation[k] * ts;
+		}
+	}
+	job.verts = v;
+	job.count = count;
+	job.skin = mdsSkin;
+	job.xyz = tess.xyz[baseVertex];
+	job.normal = tess.normal[baseVertex];
+	job.st = tess.texCoords[baseVertex][0];
+	job.color = dl ? tess.vertexColors[baseVertex] : NULL;
+	job.nScale = MDSC_OFS_SCALE * MDSC_WEIGHT_SCALE / MDSC_NORMAL_SCALE;
+	job.tcScale = 1.0f / MDSC_TC_SCALE;
+	if ( dl ) {
+		VectorCopy( dl->lightDir, job.lightDir );
+		job.lightDir[3] = 0.0f;
+		VectorCopy( dl->ambient05, job.ambient05 );
+		VectorCopy( dl->directedLight, job.directedLight );
+	}
+	R_SkinMDS_SH4( &job );
+}
+#endif
 static char *validBones;
 static char newBones[ MDS_MAX_BONES ];
 static mdsBoneFrame_t  *bonePtr, *bone, *parentBone;
@@ -1051,7 +1108,9 @@ DC_HOT( "60" ) void RB_SurfaceAnim( mdsSurface_t *surface ) {
 	boneList = ( int * )( (byte *)surface + surface->ofsBoneReferences );
 	header = ( mdsHeader_t * )( (byte *)surface + surface->ofsHeader );
 
+	PROF_BEGIN( PROF_MD_BONES );
 	R_CalcBones( header, (const refEntity_t *)refent, boneList, surface->numBoneReferences );
+	PROF_END( PROF_MD_BONES );
 
 	DBG_SHOWTIME
 
@@ -1097,6 +1156,7 @@ DC_HOT( "60" ) void RB_SurfaceAnim( mdsSurface_t *surface ) {
 
 //DBG_SHOWTIME
 
+	PROF_BEGIN( PROF_MD_TRIS );
 	collapse_map   = ( unsigned short * )( ( byte * )surface + surface->ofsCollapseMap );
 	indexes = surface->numTriangles * 3;
 	baseIndex = tess.numIndexes;
@@ -1154,6 +1214,7 @@ DC_HOT( "60" ) void RB_SurfaceAnim( mdsSurface_t *surface ) {
 
 		baseIndex = tess.numIndexes;
 	}
+	PROF_END( PROF_MD_TRIS );
 
 //DBG_SHOWTIME
 
@@ -1168,8 +1229,15 @@ DC_HOT( "60" ) void RB_SurfaceAnim( mdsSurface_t *surface ) {
 
 	// its diffuse lighting too, while the normal's at hand (RB_CalcDiffuseColor
 	// then takes it as it is)
+	PROF_BEGIN( PROF_MD_SKIN );
+	PROF_COUNT( STAT_MDSVERTS, render_count );
 	lit = RB_DiffuseFused( &dl );
 
+#ifdef _arch_dreamcast
+	if ( r_skinAsm->integer ) {
+		R_SkinMDS( v, render_count, boneList, surface->numBoneReferences, baseVertex, lit ? &dl : NULL );
+	} else
+#endif
 	for ( j = 0; j < render_count; j++, tempVert += 4, tempNormal += 4 ) {
 		const mdscWeight_t *w = (const mdscWeight_t *)( v + 1 );
 #ifndef USE_SH4ZAM
@@ -1226,6 +1294,7 @@ DC_HOT( "60" ) void RB_SurfaceAnim( mdsSurface_t *surface ) {
 	if ( lit ) {
 		tess.litVertexes = baseVertex + render_count;
 	}
+	PROF_END( PROF_MD_SKIN );
 
 	DBG_SHOWTIME
 

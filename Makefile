@@ -617,7 +617,7 @@ ifeq ($(RENDERER),pvr)
   # every image is a .dt, so no JPEG decoder (a missing one gets the default)
   RENDERER_SRC := $(filter-out renderer/tr_image_jpg.c,$(RENDERER_SRC))
   CLIENT_CFLAGS += -DNO_JPEG
-  # and every file loose on the disc (build/disc), so no .pk3 reader or zlib
+  # and every file loose on the disc (pc/main), so no .pk3 reader or zlib
   ENGINE_SRC := $(filter-out zlib-1.2.11/%,$(ENGINE_SRC))
   CLIENT_CFLAGS += -DNO_PK3
   # nor any .png, .pcx or .bmp: .dt, and .tga

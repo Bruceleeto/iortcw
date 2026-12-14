@@ -1325,6 +1325,8 @@ extern cvar_t   *r_pvrCull;
 extern cvar_t   *r_opDirect;
 extern cvar_t   *r_tessStrips;
 extern cvar_t   *r_dlightFast;
+extern cvar_t   *r_skinAsm;
+extern cvar_t   *r_mdcAsm;
 extern cvar_t   *r_dlightMax;       // dynamic lights a scene, the biggest on screen (DC)
 extern cvar_t   *r_dlightMinSize;   // a dynamic light's radius over its distance, below which it's dropped (DC)
 extern int      pvrgl_hwCull;
@@ -2174,6 +2176,16 @@ void R_MDC_DecodeXyzCompressed( mdcXyzCompressed_t *xyzComp, vec3_t out, vec3_t 
 #endif
 
 void R_AddMDCSurfaces( trRefEntity_t *ent );
+
+// an .mdc surface with one frame and nothing compressed is the same whatever
+// the frame: R_LoadMDC makes its vertexes once, as floats, at
+// ofsXyzCompressed (from the surface), and marks it numCompFrames MDC_STATIC
+// for RB_SurfaceCMesh to copy them
+#define MDC_STATIC          -3
+typedef struct {
+	float normal[3];
+	float xyz[3];
+} mdcStaticVert_t;
 // done.
 //------------------------------------------------------------------------------
 

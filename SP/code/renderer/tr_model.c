@@ -1324,6 +1324,22 @@ static qboolean R_LoadMDC( model_t *mod, int lod, void *buffer, const char *mod_
 		}
 		// done.
 
+		// the same whatever the frame: its vertexes made here, once (MDC_STATIC)
+		if ( surf->numCompFrames == 0 && surf->numBaseFrames == 1 ) {
+			const md3XyzNormal_t *in = ( const md3XyzNormal_t * )( (byte *)surf + surf->ofsXyzNormals );
+			mdcStaticVert_t *out = ri.Hunk_Alloc( surf->numVerts * sizeof( *out ), h_low );
+
+			surf->numCompFrames = MDC_STATIC;
+			surf->ofsXyzCompressed = (byte *)out - (byte *)surf;
+			mod->dataSize += surf->numVerts * sizeof( *out );
+			for ( j = 0 ; j < surf->numVerts ; j++, in++, out++ ) {
+				out->xyz[0] = in->xyz[0] * MD3_XYZ_SCALE;
+				out->xyz[1] = in->xyz[1] * MD3_XYZ_SCALE;
+				out->xyz[2] = in->xyz[2] * MD3_XYZ_SCALE;
+				R_LatLongToNormal( out->normal, in->normal );
+			}
+		}
+
 		// find the next surface
 		surf = ( mdcSurface_t * )( (byte *)surf + surf->ofsEnd );
 	}

@@ -1134,6 +1134,71 @@ static void LerpCMeshVertexes( mdcSurface_t *surf, float backlerp, const diffuse
 }
 #undef DIFFUSE_VERTEX
 
+#ifdef _arch_dreamcast
+// what pvr/mdc_static_sh4.S takes: offsets in it
+typedef struct {
+	const mdcStaticVert_t *verts;
+	const float *st;
+	int count;
+	float *xyz, *normal, *texCoords;    // tess's, at the first vertex
+	byte *color;                        // NULL: not lit
+	int pad;
+	float lightDir[4];
+	vec3_t ambient05, directedLight;
+} mdcStaticJob_t;
+
+void R_CopyMDCStatic_SH4( const mdcStaticJob_t *job );
+
+// it claims each line of tess.xyz's (movca.l) and takes normal's and
+// texCoords' at the same vertex to start lines too
+typedef char mdcStaticLines_t[( offsetof( shaderCommands_t, normal ) - offsetof( shaderCommands_t, xyz ) ) % 32 == 0
+							  && ( offsetof( shaderCommands_t, texCoords ) - offsetof( shaderCommands_t, xyz ) ) % 32 == 0 ? 1 : -1];
+#endif
+
+/*
+** CopyMDCStatic
+
+A surface the same whatever the frame (MDC_STATIC): its vertexes copied as
+R_LoadMDC made them, and their texture coordinates; lit as they go (dl, else
+NULL)
+*/
+static void CopyMDCStatic( mdcSurface_t *surf, const diffuseLight_t *dl ) {
+	const mdcStaticVert_t *v = ( const mdcStaticVert_t * )( (byte *)surf + surf->ofsXyzCompressed );
+	const float *st = ( const float * )( (byte *)surf + surf->ofsSt );
+	int base = tess.numVertexes, i;
+
+#ifdef _arch_dreamcast
+	if ( r_mdcAsm->integer ) {
+		mdcStaticJob_t job;
+
+		job.verts = v;
+		job.st = st;
+		job.count = surf->numVerts;
+		job.xyz = tess.xyz[base];
+		job.normal = tess.normal[base];
+		job.texCoords = tess.texCoords[base][0];
+		job.color = dl ? tess.vertexColors[base] : NULL;
+		if ( dl ) {
+			VectorCopy( dl->lightDir, job.lightDir );
+			job.lightDir[3] = 0;
+			VectorCopy( dl->ambient05, job.ambient05 );
+			VectorCopy( dl->directedLight, job.directedLight );
+		}
+		R_CopyMDCStatic_SH4( &job );
+		return;
+	}
+#endif
+	for ( i = 0 ; i < surf->numVerts ; i++, v++, st += 2 ) {
+		VectorCopy( v->xyz, tess.xyz[base + i] );
+		VectorCopy( v->normal, tess.normal[base + i] );
+		tess.texCoords[base + i][0][0] = st[0];
+		tess.texCoords[base + i][0][1] = st[1];
+		if ( dl ) {
+			R_DiffuseVertex( v->normal, dl->lightDir, dl->ambient05, dl->directedLight, tess.vertexColors[base + i] );
+		}
+	}
+}
+
 /*
 =============
 RB_SurfaceCMesh
@@ -1166,7 +1231,9 @@ void RB_SurfaceCMesh( mdcSurface_t *surface ) {
 	// its diffuse lighting too, while each normal's at hand (RB_CalcDiffuseColor
 	// then takes it as it is)
 	dlp = RB_DiffuseFused( &dl ) ? &dl : NULL;
-	if ( surface->numCompFrames == MDB_BONES ) {
+	if ( surface->numCompFrames == MDC_STATIC ) {
+		CopyMDCStatic( surface, dlp );
+	} else if ( surface->numCompFrames == MDB_BONES ) {
 		LerpMdbBoneVertexes( surface, backlerp, dlp );
 	} else if ( surface->numCompFrames == MDB_KEYS ) {
 		LerpMdbKeyVertexes( surface, backlerp, dlp );
@@ -1182,7 +1249,8 @@ void RB_SurfaceCMesh( mdcSurface_t *surface ) {
 	texCoords = ( float * )( (byte *)surface + surface->ofsSt );
 
 	numVerts = surface->numVerts;
-	for ( j = 0; j < numVerts; j++ ) {
+	PROF_COUNT( STAT_MDCVERTS, numVerts );
+	for ( j = 0; j < numVerts && surface->numCompFrames != MDC_STATIC; j++ ) {
 		tess.texCoords[Doug + j][0][0] = texCoords[j * 2 + 0];
 		tess.texCoords[Doug + j][0][1] = texCoords[j * 2 + 1];
 		// FIXME: fill in lightmapST for completeness?
