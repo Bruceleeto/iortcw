@@ -1,5 +1,5 @@
 #!/bin/sh
-# prune_disc.sh <dir>: takes out of an unpacked game dir (build/disc/main)
+# prune_disc.sh <dir>: takes out of an unpacked game dir (pc/main)
 # each original file that a `make assets` file next to it replaces, as the
 # Dreamcast build (and the sim, which runs from the same dir) never reads it:
 #

@@ -1,6 +1,6 @@
 #!/bin/sh
 # ui_blob.sh <dir>: packs the UI's menus and text in an unpacked game dir
-# (build/disc/main) into <dir>/ui.blob, which the game reads in one go while
+# (pc/main) into <dir>/ui.blob, which the game reads in one go while
 # the UI starts (FS_LoadBlob in SP/code/qcommon/files.c):
 #
 #   DCBLOB <count>

@@ -18,11 +18,15 @@
 #                      the disc's models and maps (tools/viewer), click a
 #                      surface to pick its image
 #
-#   make sp PLATFORM=dc   Dreamcast build with KallistiOS -> build/sp-sh4-.../iowolfsp.elf
+#   make sp PLATFORM=dc   Dreamcast build with KallistiOS -> build/sp-sh4/iowolfsp.elf,
+#                         copied to ./iowolfsp.elf
 #                         (source /opt/toolchains/dc/kos/environ.sh first)
-#   make disc          Dreamcast build plus the sp pk3s (with sp_dc.pk3 if
-#                      made), unpacked, in a selfboot disc image
-#                      -> build/iowolfsp.cdi (needs mkdcdisc; sources KOS's
+#   make pc            the sp pk3s (with sp_dc.pk3 if made) unpacked into
+#                      pc/main, what the Dreamcast reads: dcload's /pc
+#                      (./testcast iowolfsp.elf), the disc's /cd and the
+#                      sim's fs_basepath; redone only when a pk3 changes
+#   make disc          Dreamcast build, make pc, then pc/ in a selfboot disc
+#                      image -> iowolfsp.cdi (needs mkdcdisc; sources KOS's
 #                      environ.sh itself)
 #   make shaderbin     the shaders in sp_dc.pk3 baked by the sim (needs make
 #                      disc first, then make disc again): the game makes
@@ -31,7 +35,7 @@
 #                      malloc, on the RAM the Dreamcast build leaves free)
 #                      -> build/sp-x86-dcsim/iowolfsp.x86; needs the
 #                      Dreamcast build (make disc) and runs on its files:
-#                      +set fs_basepath $PWD/build/disc
+#                      +set fs_basepath $PWD/pc
 #   make sp DCSIM=1 ASAN=1   the same with AddressSanitizer, its blocks the
 #                      system's (sys/dcsim_malloc.c), so a write to freed
 #                      memory is caught where it happens
@@ -168,12 +172,15 @@ endif
 
 MODULE_LD ?= $(CC) $(ARCH_FLAGS) -r -nostdlib
 
-.PHONY: all sp game clean pvrtest assets texcompare texpanel disc shaderbin
+.PHONY: all sp game clean pvrtest assets texcompare texpanel disc pc shaderbin
 
 all: sp
 
 sp:
 	@$(MAKE) --no-print-directory GAME=$@ game
+ifeq ($(PLATFORM),dc)
+	@cmp -s $(BUILD_DIR)/sp-sh4/iowolfsp.elf $(ROOT_ELF) || cp $(BUILD_DIR)/sp-sh4/iowolfsp.elf $(ROOT_ELF)
+endif
 
 clean:
 	rm -rf $(BUILD_DIR)
@@ -300,37 +307,47 @@ $(ASSETS_DIR)/sp_dcsnd.pk3: $(ADPCMCONV) $(SP_PAKS)
 	$(Q)cp $(ASSETS_OUT)/snd/sp_dcsnd.pk3 $@
 
 #############################################################################
-# make disc: the Dreamcast build and the sp pk3s on a selfboot .cdi; the
-# pk3s are unpacked into main/ at the root of the disc (/cd/main on the
-# Dreamcast), in the order the game loads them so the same file wins: no
+# make pc / make disc: the sp pk3s are unpacked into pc/main (make pc), the
+# game dir the Dreamcast reads from dcload's /pc (pc/ beside iowolfsp.elf:
+# ./testcast iowolfsp.elf) or, as main/ at the root of the disc, /cd/main
+# (make disc puts pc/ on a selfboot .cdi with iowolfsp.elf); in the order the game loads them so the same file wins: no
 # zip directories in RAM, no inflating, no seeking through big zips. Then
 # every original that a converted file replaces is taken out
 # (tools/prune_disc.sh), and what's left listed (with sizes) in main/files.idx, so the
 # game knows a file isn't there without a look at the disc (FS_LoadDirIndex
 # in files.c). The UI's menus and text are packed into main/ui.blob as well
 # (tools/ui_blob.sh), read in one go as the UI starts; the sim runs from the
-# same dir
+# same dir. pc/ must hold only main/: all of it goes on the disc
 #############################################################################
 
 MKDCDISC  ?= mkdcdisc
-DISC_DIR   = $(BUILD_DIR)/disc
-DISC_CDI   = $(BUILD_DIR)/iowolfsp.cdi
+DISC_DIR   = pc
+DISC_CDI   = iowolfsp.cdi
+ROOT_ELF   = iowolfsp.elf
 # a later pk3 (in sorted order) wins, as in the game
 DISC_PAKS  = $(sort $(SP_PAKS) $(wildcard $(ASSETS_DIR)/sp_dc.pk3 $(ASSETS_DIR)/sp_dcsnd.pk3))
 DISC_FILES = $(wildcard $(ASSETS_DIR)/scripts/translation.cfg)
 
-disc:
-	@. $(KOS_BASE)/environ.sh && $(MAKE) --no-print-directory PLATFORM=dc sp
+pc: $(DISC_DIR)/main/files.idx
+
+# files.idx is written last, so a pc/main that failed part way is made again
+$(DISC_DIR)/main/files.idx: $(DISC_PAKS) $(DISC_FILES) tools/prune_disc.sh tools/ui_blob.sh
 	@test -n "$(DISC_PAKS)" || { echo "no pk3s in $(ASSETS_DIR)" >&2; exit 1; }
-	@test -f $(ASSETS_DIR)/sp_dc.pk3 || echo "warning: no sp_dc.pk3 (make assets): the disc has the PC data only" >&2
-	$(echo_cmd) "DISC $(DISC_CDI)"
-	$(Q)rm -rf $(DISC_DIR) && mkdir -p $(DISC_DIR)/main/scripts
+	@test -f $(ASSETS_DIR)/sp_dc.pk3 || echo "warning: no sp_dc.pk3 (make assets): pc/main has the PC data only" >&2
+	$(echo_cmd) "PC $(DISC_DIR)/main"
+	$(Q)rm -rf $(DISC_DIR)/main && mkdir -p $(DISC_DIR)/main/scripts
 	$(Q)for f in $(DISC_PAKS); do unzip -qq -o "$$f" -d $(DISC_DIR)/main || exit 1; done
 	$(Q)for f in $(DISC_FILES); do cp "$$f" $(DISC_DIR)/main/scripts/; done
 	$(Q)tools/prune_disc.sh $(DISC_DIR)/main
 	$(Q)tools/ui_blob.sh $(DISC_DIR)/main
-	$(Q)cd $(DISC_DIR)/main && find . -type f ! -name files.idx -printf '%P\t%s\n' | LC_ALL=C sort > files.idx
-	$(Q)$(MKDCDISC) -e $(BUILD_DIR)/sp-sh4/iowolfsp.elf -D $(DISC_DIR) -o $(DISC_CDI) \
+	$(Q)cd $(DISC_DIR)/main && find . -type f ! -name 'files.idx*' -printf '%P\t%s\n' | LC_ALL=C sort > files.idx.tmp && mv files.idx.tmp files.idx
+
+disc:
+	@. $(KOS_BASE)/environ.sh && $(MAKE) --no-print-directory PLATFORM=dc sp
+	@$(MAKE) --no-print-directory pc
+	@extra=$$(ls -A $(DISC_DIR) | grep -vx main); test -z "$$extra" || { echo "pc/ has more than main/ ($$extra): it would go on the disc" >&2; exit 1; }
+	$(echo_cmd) "DISC $(DISC_CDI)"
+	$(Q)$(MKDCDISC) -e $(ROOT_ELF) -D $(DISC_DIR) -o $(DISC_CDI) \
 	  -n "Return to Castle Wolfenstein" -N
 
 #############################################################################
@@ -345,7 +362,7 @@ disc:
 SHADERBIN_HOME = $(BUILD_DIR)/shaderbin
 
 shaderbin:
-	@test -f $(DISC_DIR)/main/scripts/dc.shaders || { echo "no $(DISC_DIR)/main/scripts/dc.shaders: make assets and make disc first" >&2; exit 1; }
+	@test -f $(DISC_DIR)/main/scripts/dc.shaders || { echo "no $(DISC_DIR)/main/scripts/dc.shaders: make assets and make pc first" >&2; exit 1; }
 	@$(MAKE) --no-print-directory sp DCSIM=1 MAP=
 	$(echo_cmd) "SHADERBIN $(ASSETS_DIR)/sp_dc.pk3"
 	$(Q)rm -rf $(SHADERBIN_HOME) && mkdir -p $(SHADERBIN_HOME)
@@ -625,6 +642,10 @@ ifeq ($(RENDERER),pvr)
   ifeq ($(PLATFORM),dc)
     # the fast strip path straight into the TA, in SH4
     PVR_OBJ += $(B)/pvr/pvr_strips_sh4.S.o
+    # MDS skinning (RB_SurfaceAnim), in SH4
+    PVR_OBJ += $(B)/pvr/mds_skin_sh4.S.o
+    # static MDC surfaces copied and lit (RB_SurfaceCMesh), in SH4
+    PVR_OBJ += $(B)/pvr/mdc_static_sh4.S.o
     RENDERER_LIBS =
   else
     RENDERER_LIBS = $(GPU_PVR_LIB) -lstdc++

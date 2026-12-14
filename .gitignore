@@ -38,3 +38,9 @@ profile
 ####################
 *.sdf
 assets/
+
+# Dreamcast: the game dir (make pc), the elf and the disc at the root
+/pc/
+/iowolfsp.elf
+/iowolfsp.cdi
+/testcast
