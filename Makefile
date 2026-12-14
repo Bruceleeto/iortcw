@@ -470,6 +470,12 @@ ifeq ($(SH4ZAM),1)
     BASE_CFLAGS += -I$(CURDIR)/$(SH4ZAM_DIR)/include
     SH4ZAM_SRC = shz_matrix.c shz_quat.c shz_version.c shz_xmtrx.c sw/shz_complex_sw.c sw/shz_xmtrx_sw.c
     SH4ZAM_OBJ = $(patsubst %,$(B)/sh4zam/%.o,$(SH4ZAM_SRC))
+  else
+    # the KOS port, from kos-ports: environ.sh no longer puts its include and
+    # lib on the paths, so named here (as dk64's Makefile.dc does)
+    KOS_PORTS ?= $(KOS_BASE)/../kos-ports
+    BASE_CFLAGS += -I$(KOS_PORTS)/include
+    ARCH_LDFLAGS += -L$(KOS_PORTS)/lib
   endif
 endif
 
@@ -741,6 +747,14 @@ endef
 $(eval $(call link_module,qagame,QAGAME))
 $(eval $(call link_module,cgame,CGAME))
 $(eval $(call link_module,ui,UI))
+
+# GCC 15.2 (sh-elf) crashes in gen_reg_rtx expanding fsca (-mfsca with
+# -ffast-math) in these; their sin/cos is only the VM's trap call and the
+# splines' LerpVector, so libm's there
+ifeq ($(PLATFORM),dc)
+$(B)/engine/client/cl_cgame.c.o $(B)/engine/client/cl_ui.c.o $(B)/engine/server/sv_game.c.o: EXTRA_CFLAGS += -mno-fsca
+$(B)/engine/splines/math_vector.cpp.o: SPLINES_CXXFLAGS += -mno-fsca
+endif
 
 $(B)/engine/%.c.o: $(CODE)/%.c
 	$(echo_cmd) "CC $<"
