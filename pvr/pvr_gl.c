@@ -3201,9 +3201,152 @@ static void WriteFogTable( void ) {
 	PVR_SET( PVR_FOG_TABLE_COLOR, PackColor( gl.fogRGB[0], gl.fogRGB[1], gl.fogRGB[2], 0.0f ) );
 }
 
+#ifdef DC_PROF
+/*
+ * The profiler's overlay (dc_prof.h), SHAR's pddi/pvr/pvrperf.cpp: straight
+ * to the TA after the translucent list's own, so over everything. Its font
+ * a 128 x 128 VQ .dt, 10 px high, in the VRAM the first time it shows.
+ */
+#include "pvr_font.inc"
+
+/* the font's characters from ' ', packed into the texture in rows 11 high */
+static const unsigned char ovCharWidths[224] = {
+	3, 1, 4, 6, 5, 7, 6, 2, 3, 3, 5, 5, 2, 4, 1, 7, 5, 2, 5, 5, 5, 5, 5, 5, 5, 5, 1, 1, 3, 4, 3, 6,
+	7, 6, 6, 6, 6, 6, 6, 6, 6, 3, 5, 6, 5, 7, 6, 6, 6, 6, 6, 6, 7, 6, 7, 7, 6, 6, 6, 2, 7, 2, 3, 5,
+	2, 5, 5, 5, 5, 5, 4, 5, 5, 1, 2, 5, 2, 5, 5, 5, 5, 5, 5, 5, 4, 5, 5, 5, 5, 5, 5, 3, 1, 3, 4, 4,
+	1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+	1, 1, 5, 5, 5, 7, 1, 5, 3, 7, 3, 5, 4, 1, 7, 4, 3, 5, 3, 3, 2, 5, 6, 1, 2, 2, 3, 5, 6, 6, 6, 6,
+	6, 6, 6, 6, 6, 6, 7, 6, 6, 6, 6, 6, 3, 3, 3, 3, 7, 6, 6, 6, 6, 6, 6, 5, 6, 6, 6, 6, 6, 6, 4, 6,
+	5, 5, 5, 5, 5, 5, 9, 5, 5, 5, 5, 5, 2, 2, 3, 3, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 3, 5
+};
+#define OV_FONT_H	10
+static float ovCharU[224], ovCharV[224];
+static pvr_ptr_t ovFont;
+static int ovFontFailed;
+
+static int OverlayTextWidth( const char *s ) {
+	int w = 0;
+
+	for ( ; *s; s++ ) {
+		if ( (unsigned char)*s >= 32 ) {
+			w += ovCharWidths[(unsigned char)*s - 32] + 2;
+		}
+	}
+	return w;
+}
+
+static int OverlayLoadFont( void ) {
+	unsigned at = ( perfFontDt[9] + 1 ) * 32;	/* the header's size, 32 byte units less one */
+	unsigned bytes = sizeof( perfFontDt ) - at;
+	const float inv = 1.0f / 128.0f;
+	int i, x = 1, y = 1;
+
+	ovFont = pvr_mem_malloc( bytes );
+	if ( !ovFont ) {
+		ovFontFailed = 1;
+		return 0;
+	}
+	pvr_txr_load( perfFontDt + at, ovFont, bytes );
+	for ( i = 0; i < 224; i++ ) {
+		int w = ovCharWidths[i];
+
+		if ( x + w + 1 > 128 ) {
+			x = 1;
+			y += OV_FONT_H + 1;
+		}
+		ovCharU[i] = x * inv;
+		ovCharV[i] = y * inv;
+		x += w + 1;
+	}
+	Com_ProfSetTextWidth( OverlayTextWidth );
+	return 1;
+}
+
+static void OverlayHeader( pvr_poly_cxt_t *cxt ) {
+	pvr_poly_hdr_t hdr;
+
+	cxt->gen.culling = PVR_CULLING_NONE;
+	cxt->depth.comparison = PVR_DEPTHCMP_ALWAYS;
+	cxt->depth.write = PVR_DEPTHWRITE_DISABLE;
+	pvr_poly_compile( &hdr, cxt );
+	pvr_prim( &hdr, sizeof( hdr ) );
+}
+
+static void OverlayQuad( float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, uint32_t argb ) {
+	const float x[4] = { x0, x1, x0, x1 }, y[4] = { y0, y0, y1, y1 };
+	const float u[4] = { u0, u1, u0, u1 }, v[4] = { v0, v0, v1, v1 };
+	pvr_vertex_t p;
+	int i;
+
+	p.z = 1.0f;
+	p.argb = argb;
+	p.oargb = 0;
+	for ( i = 0; i < 4; i++ ) {
+		p.flags = i == 3 ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
+		p.x = x[i];
+		p.y = y[i];
+		p.u = u[i];
+		p.v = v[i];
+		pvr_prim( &p, sizeof( p ) );
+	}
+}
+
+/* into the open translucent list, its last */
+static void OverlayDraw( const profRect_t *rects, int nr, const profText_t *texts, int nt ) {
+	const float inv = 1.0f / 128.0f;
+	pvr_poly_cxt_t cxt;
+	uint32_t type;
+	int i;
+
+	pvr_poly_cxt_col( &cxt, PVR_LIST_TR_POLY );
+	OverlayHeader( &cxt );
+	for ( i = 0; i < nr; i++ ) {
+		OverlayQuad( rects[i].x0, rects[i].y0, rects[i].x1, rects[i].y1, 0, 0, 0, 0, rects[i].argb );
+	}
+
+	if ( !ovFont && ( ovFontFailed || !OverlayLoadFont() ) ) {
+		return;
+	}
+	memcpy( &type, perfFontDt + 16, 4 );	/* the font's format, from its header */
+	pvr_poly_cxt_txr( &cxt, PVR_LIST_TR_POLY, type & DT_FORMAT_BITS, 128, 128, ovFont, PVR_FILTER_NEAREST );
+	cxt.txr.env = PVR_TXRENV_MODULATEALPHA;
+	OverlayHeader( &cxt );
+	for ( i = 0; i < nt; i++ ) {
+		float x = texts[i].x;
+		const char *s;
+
+		for ( s = texts[i].s; *s; s++ ) {
+			unsigned c = (unsigned char)*s;
+			float w;
+
+			if ( c < 32 ) {
+				continue;
+			}
+			c -= 32;
+			w = ovCharWidths[c];
+			if ( c ) {
+				OverlayQuad( x, texts[i].y, x + w, texts[i].y + OV_FONT_H,
+							 ovCharU[c], ovCharV[c], ovCharU[c] + w * inv, ovCharV[c] + OV_FONT_H * inv, texts[i].argb );
+			}
+			x += w + 2;
+		}
+	}
+}
+#endif
+
 void pvrgl_EndFrame( void ) {
 	static const int order[3] = { PVR_LIST_OP_POLY, PVR_LIST_PT_POLY, PVR_LIST_TR_POLY };
 	int i;
+#ifdef DC_PROF
+	const profRect_t *ovRects = NULL;
+	const profText_t *ovTexts = NULL;
+	int ovNr = 0, ovNt = 0;
+
+	Com_ProfOverlay( &ovRects, &ovNr, &ovTexts, &ovNt );
+	if ( ( ovNr || ovNt ) && !ovFont && !ovFontFailed ) {
+		OverlayLoadFont();	/* before the lists go: its text measured from the next layout on */
+	}
+#endif
 
 	if ( !gl.inited ) {
 		return;
@@ -3237,7 +3380,11 @@ void pvrgl_EndFrame( void ) {
 	for ( i = 0; i < 3; i++ ) {
 		listBuffer_t *l = &gl.lists[order[i]];
 		int b;
-		if ( !l->used && order[i] != PVR_LIST_OP_POLY ) {
+		int overlay = 0;
+#ifdef DC_PROF
+		overlay = order[i] == PVR_LIST_TR_POLY && ( ovNr || ovNt );
+#endif
+		if ( !l->used && order[i] != PVR_LIST_OP_POLY && !overlay ) {
 			continue;
 		}
 #ifndef _arch_dreamcast
@@ -3254,6 +3401,11 @@ void pvrgl_EndFrame( void ) {
 		for ( b = 0; b * LIST_BLOCK < l->used; b++ ) {
 			SubmitBlock( l->blocks[b], l->used - b * LIST_BLOCK < LIST_BLOCK ? l->used - b * LIST_BLOCK : LIST_BLOCK );
 		}
+#ifdef DC_PROF
+		if ( overlay ) {
+			OverlayDraw( ovRects, ovNr, ovTexts, ovNt );
+		}
+#endif
 		pvr_list_finish();
 	}
 	pvr_scene_finish();

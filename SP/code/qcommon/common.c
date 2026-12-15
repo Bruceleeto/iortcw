@@ -1711,6 +1711,28 @@ static int Hunk_FreeRAM( void ) {
 #endif
 }
 
+#ifdef DC_PROF
+/* for the profiler's overlay (dc_prof.h) */
+void Com_MemInfo( int *heapUsed, int *heapFree, int *hunk, int *largest ) {
+#if defined( DCSIM )
+	int freeBytes;
+
+	DCSim_Info( heapUsed, &freeBytes );
+	*largest = DCSim_LargestFree();
+#elif defined( _arch_dreamcast )
+	struct mallinfo mi = mallinfo();
+
+	*heapUsed = mi.uordblks;
+	*largest = -1;
+#else
+	*heapUsed = 0;
+	*largest = -1;
+#endif
+	*heapFree = Hunk_FreeRAM();
+	*hunk = hunk_low.permanent;    // as the MEM lines have it
+}
+#endif
+
 /*
 =================
 Com_MemoryReport

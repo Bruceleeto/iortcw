@@ -19,6 +19,8 @@
  *   D-pad      left/right: weapon, up: alt fire (scope, silencer...),
  *              down: binoculars
  *   Start      tap: the menu (escape); hold 2 seconds: quit the game
+ *   D-pad down twice, quickly (anywhere): the profiler's overlay, shown
+ *              or hidden (DC_PROF builds; qcommon/dc_prof.h)
  *
  * In game the buttons are keys JOY1-JOY11 and do what they're bound to (the
  * binds above are put on them at IN_Init when they have none), so they can
@@ -33,6 +35,7 @@
 #include <dc/maple/controller.h>
 
 #include "client.h"
+#include "../qcommon/dc_prof.h"
 
 static cvar_t *in_joyLook;
 static cvar_t *in_joyCursor;
@@ -44,6 +47,7 @@ static cvar_t *in_joyCursor;
 #define PAD_TRIG_UP		32		/* ... and let go below this */
 #define PAD_DEADZONE	24		/* of the stick's 128 */
 #define PAD_DOUBLE_TAP	250		/* ms between A's presses that jump */
+#define PAD_OVERLAY_TAP	400		/* ms between down's presses that show the overlay */
 #define PAD_QUIT_HOLD	2000	/* ms Start is held to quit */
 #define K_PAD_JUMP		K_JOY11	/* A's second press */
 
@@ -112,6 +116,9 @@ static void DC_CheatOpen( const cheatItem_t *items, int count ) {
 static uint32_t	padLast;					/* buttons down the last poll */
 static int		padSent[ARRAY_LEN( padButtons )];	/* the key each one's press sent, to let go */
 static int		padLastA;					/* when A was last pressed */
+#ifdef DC_PROF
+static int		padLastDown;				/* when down was; 0: not since the last toggle */
+#endif
 static qboolean	padJump;					/* K_PAD_JUMP is down */
 static int		padStartTime;				/* when Start went down; 0: it's up */
 static qboolean	padQuit;
@@ -266,6 +273,17 @@ static void DC_Controller( int time ) {
 				}
 				padLastA = time;
 			}
+#ifdef DC_PROF
+			/* down again soon after: the overlay (the presses still go through) */
+			if ( bit == CONT_DPAD_DOWN ) {
+				if ( padLastDown && time - padLastDown < PAD_OVERLAY_TAP ) {
+					Com_ProfOverlayToggle();
+					padLastDown = 0;
+				} else {
+					padLastDown = time ? time : 1;
+				}
+			}
+#endif
 		} else if ( !( buttons & bit ) && ( padLast & bit ) ) {
 			if ( padSent[i] ) {
 				Com_QueueEvent( time, SE_KEY, padSent[i], qfalse, 0, NULL );

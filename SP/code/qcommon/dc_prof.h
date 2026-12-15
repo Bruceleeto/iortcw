@@ -124,6 +124,27 @@ void Com_ProfEnd( profSection_t section );
 #endif
 
 /*
+ * The on-screen overlay (SHAR's code/debug/perf: the frame rate, a graph of
+ * the last frames, the sections by time, the counts a frame and the heap,
+ * averaged over half a second). Down on the d-pad twice, quickly, shows it
+ * and hides it (dc/dc_input.c); com_overlay 1 starts it shown (the sim).
+ * The sections are timed whatever it shows: it only lays them out.
+ *
+ * pvr_gl draws it, last in the translucent list: panels and bars first,
+ * then the text over them, in pixels on the 640 x 480 screen.
+ */
+typedef struct { short x0, y0, x1, y1; unsigned argb; } profRect_t;
+typedef struct { short x, y; unsigned argb; char s[40]; } profText_t;
+
+#ifdef DC_PROF
+void Com_ProfOverlayToggle( void );
+void Com_ProfOverlay( const profRect_t **rects, int *rectCount, const profText_t **texts, int *textCount );
+void Com_ProfSetTextWidth( int ( *width )( const char *s ) );
+// common.c: the heap in use and free, the hunk, bytes; largest free block, -1: not known
+void Com_MemInfo( int *heapUsed, int *heapFree, int *hunk, int *largest );
+#endif
+
+/*
  * A map load's steps: LOAD_START when one begins (SV_SpawnServer), then
  * LOAD_STEP( what ) after each, printing what that step took and the total
  * so far, until LOAD_DONE (the first snapshot, in the game):

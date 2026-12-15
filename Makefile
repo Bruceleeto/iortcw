@@ -464,7 +464,8 @@ ifeq ($(RENDERER),pvr)
   # in every module: glconfig_t is passed between them
   BASE_CFLAGS += -DGLCONFIG_SHORT_STRINGS
 endif
-# DC_PROF=1, on by default for the Dreamcast and DCSIM=1: a line every
+# DC_PROF=1, on by default for the Dreamcast and DCSIM=1: the on-screen
+# overlay (d-pad down twice), and with +set com_profile 5 a line every
 # com_profile seconds of where a frame's time goes, by system
 # (SP/code/qcommon/dc_prof.h); DC_PROF=0 builds without it
 ifneq ($(filter dc,$(PLATFORM))$(filter 1,$(DCSIM)),)

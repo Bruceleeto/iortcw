@@ -1,6 +1,7 @@
 /*
- * DC_PROF: the time each system takes (dc_prof.h), and a line every
- * com_profile seconds (0: none) with the frames a second and each system's
+ * DC_PROF: the time each system takes (dc_prof.h), shown by the overlay
+ * (down twice on the d-pad), and in the console only when asked: a line every
+ * com_profile seconds (default 0: none) with the frames a second and each system's
  * milliseconds a frame:
  *
  *   PROF 24.6 fps (40.7 ms, worst 81): game 2.1 ai 6.0 pathing 0.8 ...
@@ -14,7 +15,8 @@
  *
  *   COLL ai 2.1/31 game 0.8/22 cg_static 0.3/9
  *
- * and on the Dreamcast, the SH4 performance counter event com_perfEvent
+ * and on the Dreamcast, the SH4 performance counter event com_perfEvent (default 0;
+ * Flycast has none: 37 on the hardware)
  * (a PMCR mode, perfctr.h, in decimal: 37 cycles stalled on the data cache,
  * 36 on the instruction cache, 41 on the FPU, 19 instructions; 0: none)
  * counted in each section, thousands a frame; each line the next of
@@ -22,7 +24,7 @@
  *
  *   PERF 0x25: engine 12 game 40 ... pvr 2100 ...
  *
- * and the sections of any one frame longer than com_profileSpike ms (0:
+ * and the sections of any one frame longer than com_profileSpike ms (default 0,
  * none), at most one a second (the print itself costs), to see what a
  * hitch is made of when the lines above average it away:
  *
@@ -34,6 +36,7 @@
 #include "qcommon.h"
 #ifdef _arch_dreamcast
 #include <dc/perfctr.h>
+#include <arch/timer.h>
 #endif
 
 static const char *const sectionNames[PROF_NUM] = {
@@ -84,12 +87,37 @@ static ID_INLINE uint64_t ProfCounter( int c ) {
 	} while ( hi != hi2 );
 	return ( (uint64_t)hi << 32 ) | lo;
 }
+/* Flycast has no performance counters (they read 0 there), so off the
+   hardware the clock is KOS's timer, in the same ticks: without it no
+   frame ever started and the overlay had nothing but its two lines */
+static int profClock;                   // 0: not known yet  1: PRFC0  2: the timer
+static int ProfClockPick( void ) {
+	uint64_t a = ProfCounter( PRFC0 );
+	volatile int i;
+
+	for ( i = 0; i < 1000; i++ ) {
+	}
+	profClock = ProfCounter( PRFC0 ) != a ? 1 : 2;
+	return profClock;
+}
 static ID_INLINE long long ProfNow( void ) {
-	return (long long)ProfCounter( PRFC0 );
+	if ( profClock == 1 || ( !profClock && ProfClockPick() == 1 ) ) {
+		return (long long)ProfCounter( PRFC0 );
+	}
+	return (long long)timer_us_gettime64() * PROF_TICKS_PER_US;
+}
+/* the wall clock, in the same ticks: KOS's timer (TMU), which runs on while
+   the CPU sleeps. PRFC0 counts CPU cycles, and the CPU's clock stops in
+   KOS's idle thread (SLEEP): waiting for the PVR or in com_maxfps's sleep it
+   counted next to nothing, and the menu, mostly waiting, showed 140 fps.
+   So the frames' lengths and the waits (gpu, idle) are the wall clock's */
+static ID_INLINE long long ProfWall( void ) {
+	return (long long)timer_us_gettime64() * PROF_TICKS_PER_US;
 }
 #else
 #define PROF_TICKS_PER_US   1
 #define ProfNow()           Sys_Microseconds()
+#define ProfWall()          Sys_Microseconds()
 #endif
 
 #ifdef _arch_dreamcast
@@ -121,8 +149,26 @@ static ID_INLINE void Charge( long long now ) {
 #endif
 }
 
+/* a wait (gpu, idle) begun: its time is the wall clock's (ProfWall) */
+static long long waitWall, waitTicks;
+
+static void WaitEnd( profSection_t section, long long now ) {
+	long long extra = ( ProfWall() - waitWall ) - ( now - waitTicks );
+
+	if ( extra > 0 ) {
+		sectionTime[section] += extra;
+		frameTicks[section] += (int)extra;
+	}
+}
+
 DC_HOT( "10a" ) void Com_ProfBegin( profSection_t section ) {
-	Charge( ProfNow() );
+	long long now = ProfNow();
+
+	Charge( now );
+	if ( section == PROF_GPU || section == PROF_IDLE ) {
+		waitWall = ProfWall();
+		waitTicks = now;
+	}
 	if ( section == PROF_COLLISION ) {
 		collisionCount[depth ? stack[depth - 1] : PROF_ENGINE]++;
 	}
@@ -133,11 +179,319 @@ DC_HOT( "10a" ) void Com_ProfBegin( profSection_t section ) {
 }
 
 DC_HOT( "10a" ) void Com_ProfEnd( profSection_t section ) {
-	Charge( ProfNow() );
+	long long now = ProfNow();
+
+	Charge( now );
+	if ( section == PROF_GPU || section == PROF_IDLE ) {
+		WaitEnd( section, now );
+	}
 	if ( depth > 0 ) {
 		depth--;
 	}
-	(void)section;
+}
+
+/*
+==============================================================================
+
+The overlay (dc_prof.h): SHAR's code/debug/perf.cpp on these sections
+
+==============================================================================
+*/
+
+#define OV_INTERVAL     30      // frames to an average
+#define OV_HISTORY      128     // frames in the graph
+#define OV_ZONES        24      // sections listed
+
+static cvar_t *com_overlay;
+static long long winTicks[PROF_NUM];    // the sections' over the interval
+static long long winTotal, winMax;      // its frames', the worst one's
+static int winFrames;
+static int statMark[STAT_NUM];          // profStats when the interval began
+static float shownMs[PROF_NUM], shownStat[STAT_NUM];
+static float shownFps, shownFrameMs, shownMaxMs;
+static int shownHeapUsed, shownHeapFree, shownHunk, shownLargest;
+static float historyMs[OV_HISTORY], historyGpu[OV_HISTORY];
+static int historyAt;
+static qboolean ovDirty;
+
+enum {
+	OV_WHITE = 0xffffffffu, OV_GREY = 0xff9aa0b0u, OV_GREEN = 0xff40e060u,
+	OV_YELLOW = 0xffffd040u, OV_RED = 0xffff5050u, OV_BLUE = 0xff5080ffu, OV_PANEL = 0xb0101010u
+};
+enum { OV_LINE_H = 12, OV_GRAPH_X = 16, OV_GRAPH_Y = 44, OV_GRAPH_H = 64 };
+#define OV_PX_MS    ( OV_GRAPH_H / 50.0f )
+
+static profText_t ovTexts[160];
+static int ovTextCount;
+static profRect_t ovRects[8 + 2 * OV_HISTORY];
+static int ovPanelCount, ovRectCount;
+static int blockX, blockY, blockRight, cursorY;
+
+static int DefaultWidth( const char *s ) { return (int)strlen( s ) * 6; }
+static int ( *textWidth )( const char *s ) = DefaultWidth;
+
+void Com_ProfSetTextWidth( int ( *width )( const char *s ) ) {
+	textWidth = width ? width : DefaultWidth;
+}
+
+static qboolean OverlayOn( void ) {
+	return com_overlay && com_overlay->integer;
+}
+
+void Com_ProfOverlayToggle( void ) {
+	Cvar_Set( "com_overlay", OverlayOn() ? "0" : "1" );
+}
+
+static unsigned RateColour( float ms ) {
+	return ms <= 17.5f ? OV_GREEN : ms <= 34.5f ? OV_YELLOW : OV_RED;
+}
+
+// at x, or ending at x when right is set
+static void QDECL Put( int x, int y, unsigned argb, qboolean right, const char *fmt, ... ) __attribute__( ( format( printf, 5, 6 ) ) );
+static void QDECL Put( int x, int y, unsigned argb, qboolean right, const char *fmt, ... ) {
+	profText_t *t;
+	va_list a;
+	int w;
+
+	if ( ovTextCount == (int)ARRAY_LEN( ovTexts ) ) {
+		return;
+	}
+	t = &ovTexts[ovTextCount++];
+	va_start( a, fmt );
+	Q_vsnprintf( t->s, sizeof( t->s ), fmt, a );
+	va_end( a );
+	w = textWidth( t->s );
+	if ( right ) {
+		x -= w;
+	}
+	t->x = (short)x;
+	t->y = (short)y;
+	t->argb = argb;
+	if ( x + w > blockRight ) {
+		blockRight = x + w;
+	}
+}
+
+static void BeginBlock( int x, int y ) {
+	blockX = blockRight = x;
+	blockY = cursorY = y;
+}
+
+static void EndBlock( void ) {
+	profRect_t *r = &ovRects[ovPanelCount++];
+
+	r->x0 = (short)( blockX - 5 );
+	r->y0 = (short)( blockY - 4 );
+	r->x1 = (short)( blockRight + 5 );
+	r->y1 = (short)( cursorY + 2 );
+	r->argb = OV_PANEL;
+}
+
+static void Summarise( void ) {
+	float n = (float)winFrames, toMs = 1.0f / ( 1000.0f * PROF_TICKS_PER_US * n );
+	int i;
+
+	shownFps = winTotal ? n * 1000000.0f * PROF_TICKS_PER_US / (float)winTotal : 0.0f;
+	shownFrameMs = (float)winTotal * toMs;
+	shownMaxMs = (float)winMax / ( 1000.0f * PROF_TICKS_PER_US );
+	for ( i = 0; i < PROF_NUM; i++ ) {
+		shownMs[i] = (float)winTicks[i] * toMs;
+		winTicks[i] = 0;
+	}
+	for ( i = 0; i < STAT_NUM; i++ ) {
+		shownStat[i] = ( profStats[i] - statMark[i] ) / n;
+		statMark[i] = profStats[i];
+	}
+	Com_MemInfo( &shownHeapUsed, &shownHeapFree, &shownHunk, &shownLargest );
+	winTotal = winMax = 0;
+	winFrames = 0;
+	ovDirty = qtrue;
+}
+
+static void Build( void ) {
+	int order[PROF_NUM], n = 0, i, nameW, msX, pcX, base, right, cx, valX;
+	float frame, visible = 0.0f, all = 0.0f;
+
+	ovTextCount = ovPanelCount = 0;
+
+	// the rate, the graph's marks
+	BeginBlock( OV_GRAPH_X, 14 );
+	Put( OV_GRAPH_X, 14, RateColour( shownFrameMs ), qfalse, "%.1f", shownFps );
+	Put( OV_GRAPH_X + 48, 14, OV_WHITE, qfalse, "fps   %.1f ms   max %.1f", shownFrameMs, shownMaxMs );
+	Put( OV_GRAPH_X + 48, 27, OV_BLUE, qfalse, "gpu wait %.1f ms", shownMs[PROF_GPU] );
+	base = OV_GRAPH_Y + OV_GRAPH_H;
+	right = OV_GRAPH_X + 2 * OV_HISTORY + 4;
+	Put( right, base - (int)( 16.7f * OV_PX_MS ) - 6, OV_GREEN, qfalse, "16.7" );
+	Put( right, base - (int)( 33.3f * OV_PX_MS ) - 6, OV_YELLOW, qfalse, "33.3" );
+	cursorY = base + 2;
+	EndBlock();
+
+	// the sections, most first
+	for ( i = 0; i < PROF_NUM; i++ ) {
+		int at;
+
+		all += shownMs[i];
+		if ( shownMs[i] < 0.005f ) {
+			continue;
+		}
+		at = n++;
+		while ( at && shownMs[order[at - 1]] < shownMs[i] ) {
+			order[at] = order[at - 1];
+			at--;
+		}
+		order[at] = i;
+	}
+	if ( n > OV_ZONES ) {
+		n = OV_ZONES;
+	}
+	nameW = textWidth( "section" );
+	for ( i = 0; i < n; i++ ) {
+		int w = textWidth( sectionNames[order[i]] );
+
+		if ( w > nameW ) {
+			nameW = w;
+		}
+	}
+	msX = OV_GRAPH_X + nameW + 44;
+	pcX = msX + 30;
+	BeginBlock( OV_GRAPH_X, base + 12 );
+	Put( OV_GRAPH_X, cursorY, OV_GREY, qfalse, "section" );
+	Put( msX, cursorY, OV_GREY, qtrue, "ms" );
+	Put( pcX, cursorY, OV_GREY, qtrue, "%%" );
+	cursorY += OV_LINE_H;
+	frame = shownFrameMs > 0.0f ? shownFrameMs : 1.0f;
+	for ( i = 0; i < n; i++ ) {
+		float ms = shownMs[order[i]];
+		unsigned c = ms >= frame * 0.15f ? OV_YELLOW : OV_WHITE;
+
+		visible += ms;
+		Put( OV_GRAPH_X, cursorY, c, qfalse, "%s", sectionNames[order[i]] );
+		Put( msX, cursorY, c, qtrue, "%.2f", ms );
+		Put( pcX, cursorY, c, qtrue, "%.0f", ms * 100.0f / frame );
+		cursorY += OV_LINE_H;
+	}
+	Put( OV_GRAPH_X, cursorY, OV_GREY, qfalse, "the rest: %.2f ms", all - visible > 0.0f ? all - visible : 0.0f );
+	cursorY += OV_LINE_H;
+	EndBlock();
+
+	// what it drew, and the memory
+	cx = 420;
+	valX = cx + 190;
+	BeginBlock( cx, 14 );
+	Put( cx, cursorY, OV_GREY, qfalse, "count" );
+	Put( valX, cursorY, OV_GREY, qtrue, "a frame" );
+	cursorY += OV_LINE_H;
+	for ( i = 0; i < STAT_NUM; i++ ) {
+		Put( cx, cursorY, OV_WHITE, qfalse, "%s", statNames[i] );
+		Put( valX, cursorY, OV_WHITE, qtrue, "%d", (int)( shownStat[i] + 0.5f ) );
+		cursorY += OV_LINE_H;
+	}
+	cursorY += 4;
+	Put( cx, cursorY, OV_GREY, qfalse, "memory" );
+	Put( valX, cursorY, OV_GREY, qtrue, "K" );
+	cursorY += OV_LINE_H;
+	Put( cx, cursorY, OV_WHITE, qfalse, "hunk" );
+	Put( valX, cursorY, OV_WHITE, qtrue, "%d", shownHunk / 1024 );
+	cursorY += OV_LINE_H;
+	Put( cx, cursorY, OV_WHITE, qfalse, "malloc in use" );
+	Put( valX, cursorY, OV_WHITE, qtrue, "%d", shownHeapUsed / 1024 );
+	cursorY += OV_LINE_H;
+	Put( cx, cursorY, shownHeapFree < 512 * 1024 ? OV_RED : shownHeapFree < 1024 * 1024 ? OV_YELLOW : OV_WHITE,
+		 qfalse, "free" );
+	Put( valX, cursorY, OV_WHITE, qtrue, "%d", shownHeapFree / 1024 );
+	cursorY += OV_LINE_H;
+	if ( shownLargest >= 0 ) {
+		Put( cx, cursorY, OV_WHITE, qfalse, "largest free block" );
+		Put( valX, cursorY, OV_WHITE, qtrue, "%d", shownLargest / 1024 );
+		cursorY += OV_LINE_H;
+	}
+	EndBlock();
+}
+
+/* a frame's end, from Com_ProfFrame: ticks its length, the sections' its own */
+static void OverlayFrame( long long ticks ) {
+	int i;
+
+	for ( i = 0; i < PROF_NUM; i++ ) {
+		winTicks[i] += frameTicks[i];
+	}
+	winTotal += ticks;
+	if ( ticks > winMax ) {
+		winMax = ticks;
+	}
+	historyMs[historyAt] = (float)ticks / ( 1000.0f * PROF_TICKS_PER_US );
+	historyGpu[historyAt] = (float)frameTicks[PROF_GPU] / ( 1000.0f * PROF_TICKS_PER_US );
+	historyAt = ( historyAt + 1 ) % OV_HISTORY;
+	if ( ++winFrames >= OV_INTERVAL ) {
+		if ( OverlayOn() ) {
+			Summarise();
+		} else {
+			// nothing to show: only the counts' mark kept up
+			memset( winTicks, 0, sizeof( winTicks ) );
+			memcpy( statMark, profStats, sizeof( statMark ) );
+			winTotal = winMax = 0;
+			winFrames = 0;
+		}
+	}
+}
+
+void Com_ProfOverlay( const profRect_t **rects, int *rectCount, const profText_t **texts, int *textCount ) {
+	int i, l, base = OV_GRAPH_Y + OV_GRAPH_H;
+
+	*rectCount = *textCount = 0;
+	if ( !OverlayOn() ) {
+		return;
+	}
+	if ( ovDirty ) {
+		Build();
+		ovDirty = qfalse;
+	}
+
+	// the frames, oldest first: the PVR wait on top of the rest; then the 60 and 30 fps lines
+	ovRectCount = ovPanelCount;
+	for ( i = 0; i < OV_HISTORY; i++ ) {
+		int at = ( historyAt + i ) % OV_HISTORY;
+		float h = historyMs[at] * OV_PX_MS, g = historyGpu[at] * OV_PX_MS;
+		profRect_t *b;
+
+		if ( h > OV_GRAPH_H ) {
+			h = OV_GRAPH_H;
+		}
+		if ( g > h ) {
+			g = h;
+		}
+		if ( h <= 0.0f ) {
+			continue;
+		}
+		b = &ovRects[ovRectCount++];
+		b->x0 = (short)( OV_GRAPH_X + 2 * i );
+		b->x1 = (short)( b->x0 + 2 );
+		b->y0 = (short)( base - (int)( h - g ) );
+		b->y1 = (short)base;
+		b->argb = RateColour( historyMs[at] );
+		if ( g >= 1.0f ) {
+			b = &ovRects[ovRectCount++];
+			b->x0 = (short)( OV_GRAPH_X + 2 * i );
+			b->x1 = (short)( b->x0 + 2 );
+			b->y0 = (short)( base - (int)h );
+			b->y1 = (short)( base - (int)( h - g ) );
+			b->argb = OV_BLUE;
+		}
+	}
+	for ( l = 0; l < 2; l++ ) {
+		profRect_t *m = &ovRects[ovRectCount++];
+
+		m->x0 = OV_GRAPH_X;
+		m->x1 = OV_GRAPH_X + 2 * OV_HISTORY;
+		m->y0 = (short)( base - (int)( ( l ? 33.3f : 16.7f ) * OV_PX_MS ) );
+		m->y1 = (short)( m->y0 + 1 );
+		m->argb = 0x90ffffffu;
+	}
+
+	*rects = ovRects;
+	*rectCount = ovRectCount;
+	*texts = ovTexts;
+	*textCount = ovTextCount;
 }
 
 /*
@@ -151,16 +505,17 @@ is closed, and every com_profile seconds the line is printed.
 void Com_ProfFrame( void ) {
 	static long long lineStart, frameStart;
 	static int frames, worst;
-	long long now;
+	long long now, wall;
 	int i, frameMs;
 
 	if ( !com_profile ) {
-		com_profile = Cvar_Get( "com_profile", "5", 0 );
-		com_profileSpike = Cvar_Get( "com_profileSpike", "40", 0 );
+		com_profile = Cvar_Get( "com_profile", "0", 0 );
+		com_profileSpike = Cvar_Get( "com_profileSpike", "0", 0 );
+		com_overlay = Cvar_Get( "com_overlay", "0", 0 );
 	}
 #ifdef _arch_dreamcast
 	if ( !com_perfEvent ) {
-		com_perfEvent = Cvar_Get( "com_perfEvent", "37", 0 );
+		com_perfEvent = Cvar_Get( "com_perfEvent", "0", 0 );
 	}
 	if ( com_perfEvent->integer != perfEvent ) {
 		perf_cntr_stop( PRFC1 );
@@ -174,24 +529,26 @@ void Com_ProfFrame( void ) {
 	}
 #endif
 	now = ProfNow();
+	wall = ProfWall();	// the frames' lengths: the wall clock's
 	Charge( now );
 	depth = 0;
 
 	if ( frameStart ) {
 		static long long lastSpike;
 
-		frameMs = (int)( ( now - frameStart ) / ( 1000 * PROF_TICKS_PER_US ) );
+		frameMs = (int)( ( wall - frameStart ) / ( 1000 * PROF_TICKS_PER_US ) );
 		if ( frameMs > worst ) {
 			worst = frameMs;
 		}
 		frames++;
+		OverlayFrame( wall - frameStart );	// before SPIKE's zeroes its sections
 		if ( com_profileSpike->integer > 0 && frameMs >= com_profileSpike->integer
-			 && now - lastSpike >= 1000000LL * PROF_TICKS_PER_US ) {
+			 && wall - lastSpike >= 1000000LL * PROF_TICKS_PER_US ) {
 			// the frame's sections, the largest first, down to half a millisecond
 			char line[MAX_STRING_CHARS];
 			int n;
 
-			lastSpike = now;
+			lastSpike = wall;
 			Com_sprintf( line, sizeof( line ), "SPIKE %d ms:", frameMs );
 			for ( n = 0; n < 12; n++ ) {
 				int best = -1;
@@ -211,14 +568,14 @@ void Com_ProfFrame( void ) {
 		}
 	}
 	memset( frameTicks, 0, sizeof( frameTicks ) );
-	frameStart = now;
+	frameStart = wall;
 	if ( !lineStart ) {
-		lineStart = now;
+		lineStart = wall;
 	}
 
-	if ( com_profile->value > 0 && frames && now - lineStart >= (long long)( com_profile->value * 1000000 ) * PROF_TICKS_PER_US ) {
+	if ( com_profile->value > 0 && frames && wall - lineStart >= (long long)( com_profile->value * 1000000 ) * PROF_TICKS_PER_US ) {
 		char line[MAX_STRING_CHARS];
-		double total = (double)( now - lineStart ) / PROF_TICKS_PER_US;
+		double total = (double)( wall - lineStart ) / PROF_TICKS_PER_US;
 
 		Com_sprintf( line, sizeof( line ), "PROF %.1f fps (%.1f ms, worst %d):", frames * 1000000.0 / total,
 					 total / 1000.0 / frames, worst );
@@ -272,14 +629,13 @@ void Com_ProfFrame( void ) {
 		memset( collisionTime, 0, sizeof( collisionTime ) );
 		memset( collisionCount, 0, sizeof( collisionCount ) );
 		memset( profStats, 0, sizeof( profStats ) );
-		lineStart = now;
+		memset( statMark, 0, sizeof( statMark ) );	// the overlay's counts from here
 		frames = 0;
 		worst = 0;
 		// the lines themselves (12 ms down the dcload link) are nobody's
-		now = ProfNow();
-		last = now;
-		frameStart = now;
-		lineStart = now;
+		last = ProfNow();
+		frameStart = ProfWall();
+		lineStart = frameStart;
 	}
 }
 
